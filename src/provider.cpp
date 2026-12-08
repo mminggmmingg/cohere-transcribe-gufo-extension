@@ -87,10 +87,9 @@ bool Resolve(std::string_view root, std::string* error) {
   return problem.empty();
 }
 
-// The packed weights depend on the checkpoint and on BfpGemm's tile layout.
+// The packed weights depend on the checkpoint; Gufo checks its own packing.
 std::string PackingKey(const fs::path& weights) {
-  return "cohere-transcribe-2 bfpgemm-1 " +
-         std::to_string(fs::file_size(weights)) + " " +
+  return "cohere-transcribe-2 " + std::to_string(fs::file_size(weights)) + " " +
          std::to_string(
              fs::last_write_time(weights).time_since_epoch().count());
 }
@@ -98,7 +97,8 @@ std::string PackingKey(const fs::path& weights) {
 struct RunnerOptions {
   unsigned threads;
   bool clean;
-  fs::path packed;  // empty: the weights stay in memory
+  fs::path packed;      // empty: the weights stay in memory
+  bool repack = false;  // write the packed file even if there is one
   std::chrono::seconds unload_after;
 };
 
@@ -117,7 +117,7 @@ public:
                 ? nullptr
                 : std::make_unique<PackedWeights>(
                       options.packed, PackingKey(root / "model.safetensors"))),
-        adopt_(packed_file_ && packed_file_->Open()),
+        adopt_(packed_file_ && !options.repack && packed_file_->Open()),
         first_(Arena()),
         second_(Arena()),
         packed_(std::move(packed_file_)),
@@ -334,11 +334,18 @@ std::unique_ptr<ext::AsrRunner> CreateWithOptions(
   const std::int64_t count = threads ? *threads : kDefaultThreads;
   if (count < 1 || count > std::int64_t(std::thread::hardware_concurrency()))
     return fail("--cpu-threads must be between 1 and the CPU's threads");
+  RunnerOptions runner{
+      .threads = unsigned(count),
+      .clean = clean && *clean,
+      .packed = packed ? *packed : "",
+      .unload_after = std::chrono::seconds(unload ? *unload : 300)};
   try {
-    return std::make_unique<Runner>(
-        options.model_root,
-        RunnerOptions{unsigned(count), clean && *clean, packed ? *packed : "",
-                      std::chrono::seconds(unload ? *unload : 300)});
+    try {
+      return std::make_unique<Runner>(options.model_root, runner);
+    } catch (const StaleWeights&) {
+      runner.repack = true;
+      return std::make_unique<Runner>(options.model_root, runner);
+    }
   } catch (const std::exception& e) {
     return fail(e.what());
   }

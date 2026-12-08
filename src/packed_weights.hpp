@@ -11,17 +11,23 @@
 #include <filesystem>
 #include <gufo/ext/experimental/npu.hpp>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace cohere_transcribe {
 
+/// The file does not fit this build of Gufo or of the extension: write it anew.
+struct StaleWeights : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class PackedWeights {
 public:
   using Arenas = std::array<gufo::npu::BfpGemm*, 2>;
 
-  /// `key` names the checkpoint and the packing; another key needs a new file.
+  /// `key` names the checkpoint; another key needs a new file.
   PackedWeights(std::filesystem::path file, std::string key);
   ~PackedWeights();
   PackedWeights(const PackedWeights&) = delete;
@@ -32,7 +38,8 @@ public:
   /// Writes the file from arenas that hold every matrix.
   void Write(const Arenas& arenas);
 
-  /// Lends fresh memory to the arenas and starts reading into it.
+  /// Lends fresh memory to the arenas and starts reading into it. Throws
+  /// StaleWeights when they refuse the file's manifests.
   void Load(const Arenas& arenas);
   /// Returns when the first `bytes` of arena `index` are there; throws when a
   /// read failed.
@@ -51,6 +58,7 @@ private:
   std::filesystem::path file_;
   std::string key_;
   std::array<std::size_t, 2> sizes_{};
+  std::array<std::vector<std::uint64_t>, 2> manifests_;  // Gufo's, per arena
   std::vector<Piece> pieces_;
 
   Arenas arenas_{};

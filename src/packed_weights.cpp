@@ -19,14 +19,16 @@ constexpr std::size_t kBlock = std::size_t(64)
                                << 10;  // zero blocks are left out
 constexpr std::size_t kHuge = std::size_t(2) << 20, kPage = 4096;
 constexpr int kReaders = 8;
-constexpr char kMagic[8] = {'C', 'T', 'N', 'P', 'U', 'W', '0', '1'};
+constexpr char kMagic[8] = {'C', 'T', 'N', 'P', 'U', 'W', '0', '2'};
 
-// The first page; the piece table follows, then the pieces at page offsets.
+// The first page; the piece table and the arenas' manifests follow, then the
+// pieces at page offsets.
 struct Header {
   char magic[8];
   char key[256];
   std::uint64_t sizes[2];
   std::uint64_t pieces;
+  std::uint64_t manifests[2];  // words
 };
 
 std::size_t RoundUp(std::size_t n, std::size_t unit) {
@@ -78,12 +80,22 @@ bool PackedWeights::Open() {
       std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
       std::string(header.key, strnlen(header.key, sizeof(header.key))) !=
           key_ ||
-      header.pieces == 0 || header.pieces > 65536)
+      header.pieces == 0 || header.pieces > 65536 ||
+      header.manifests[0] > 65536 || header.manifests[1] > 65536)
     return false;
   std::vector<Piece> pieces(header.pieces);
   const std::size_t table = pieces.size() * sizeof(Piece);
   if (pread(file.fd, pieces.data(), table, kPage) != ssize_t(table))
     return false;
+  std::array<std::vector<std::uint64_t>, 2> manifests;
+  std::size_t at = kPage + table;
+  for (int a = 0; a < 2; ++a) {
+    manifests[a].resize(header.manifests[a]);
+    const std::size_t bytes = manifests[a].size() * 8;
+    if (pread(file.fd, manifests[a].data(), bytes, off_t(at)) != ssize_t(bytes))
+      return false;
+    at += bytes;
+  }
   for (const Piece& p : pieces)
     if (p.arena > 1 || p.bytes == 0 || p.bytes > kPiece ||
         (p.bytes | p.offset | p.position) % kPage != 0 ||
@@ -92,6 +104,7 @@ bool PackedWeights::Open() {
         p.position + p.bytes > std::uint64_t(info.st_size))
       return false;
   sizes_ = {header.sizes[0], header.sizes[1]};
+  manifests_ = std::move(manifests);
   pieces_ = std::move(pieces);
   return true;
 }
@@ -101,7 +114,10 @@ void PackedWeights::Write(const Arenas& arenas) {
   std::memcpy(header.magic, kMagic, sizeof(kMagic));
   key_.copy(header.key, sizeof(header.key) - 1);
   std::vector<Piece> pieces;
+  std::array<std::vector<std::uint64_t>, 2> manifests;
   for (std::uint64_t a = 0; a < 2; ++a) {
+    manifests[a] = arenas[a]->ArenaManifest();
+    header.manifests[a] = manifests[a].size();
     const auto bytes = arenas[a]->arena();
     header.sizes[a] = RoundUp(arenas[a]->arena_used(), kHuge);
     const std::size_t end = std::min<std::size_t>(
@@ -121,7 +137,10 @@ void PackedWeights::Write(const Arenas& arenas) {
     }
   }
   header.pieces = pieces.size();
-  std::size_t position = kPage + RoundUp(pieces.size() * sizeof(Piece), kPage);
+  const std::size_t table = pieces.size() * sizeof(Piece);
+  std::size_t position =
+      kPage +
+      RoundUp(table + (manifests[0].size() + manifests[1].size()) * 8, kPage);
   for (Piece& p : pieces) {
     p.position = position;
     position += p.bytes;
@@ -137,7 +156,11 @@ void PackedWeights::Write(const Arenas& arenas) {
     for (const Piece& p : pieces)
       WriteAll(file.fd, arenas[p.arena]->arena().data() + p.offset, p.bytes,
                p.position);
-    WriteAll(file.fd, pieces.data(), pieces.size() * sizeof(Piece), kPage);
+    WriteAll(file.fd, pieces.data(), table, kPage);
+    WriteAll(file.fd, manifests[0].data(), manifests[0].size() * 8,
+             kPage + table);
+    WriteAll(file.fd, manifests[1].data(), manifests[1].size() * 8,
+             kPage + table + manifests[0].size() * 8);
     WriteAll(file.fd, &header, sizeof(header), 0);
     if (fsync(file.fd) != 0)
       Fail("cannot write " + temporary);
@@ -145,6 +168,7 @@ void PackedWeights::Write(const Arenas& arenas) {
   }
   std::filesystem::rename(temporary, file_);
   sizes_ = {header.sizes[0], header.sizes[1]};
+  manifests_ = std::move(manifests);
   pieces_ = std::move(pieces);
 }
 
@@ -176,8 +200,12 @@ void PackedWeights::Load(const Arenas& arenas) {
           madvise(first + at, std::min(share, bytes - at), MADV_POPULATE_WRITE);
         });
     }
-    arenas[0]->UseArena({first, sizes_[0]});
-    arenas[1]->UseArena({first + sizes_[0], sizes_[1]});
+    try {
+      arenas[0]->UseArena({first, sizes_[0]}, manifests_[0]);
+      arenas[1]->UseArena({first + sizes_[0], sizes_[1]}, manifests_[1]);
+    } catch (const gufo::npu::Error& e) {
+      throw StaleWeights(e.what());
+    }
     done_.assign(pieces_.size(), false);
     next_ = complete_ = 0;
     error_ = nullptr;
@@ -254,7 +282,7 @@ void PackedWeights::Release() {
     return;
   for (auto* arena : arenas_)
     if (arena)
-      arena->UseArena({});
+      arena->FreeArena();
   munmap(memory_, mapped_);
   memory_ = nullptr;
 }

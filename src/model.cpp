@@ -6,6 +6,7 @@
 
 #include "audio.hpp"
 #include "bf16.hpp"
+#include "packed_weights.hpp"
 #include "simd.hpp"
 #include "text.hpp"
 
@@ -49,7 +50,13 @@ std::vector<T> Interleave(std::span<const T> gate, std::span<const T> value,
 // that is filled from a file.
 template<typename Weights>
 int Place(bool adopt, BfpGemm& gemm, int n, int k, const Weights& weights) {
-  return adopt ? gemm.Adopt(n, k) : gemm.UploadBf16(n, k, weights());
+  if (!adopt)
+    return gemm.UploadBf16(n, k, weights());
+  try {
+    return gemm.Adopt(n, k);
+  } catch (const gufo::npu::Error& e) {
+    throw StaleWeights(e.what());
+  }
 }
 
 // x += scale * (y + bias), row by row.
