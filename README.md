@@ -104,7 +104,18 @@ FILE once (2.6 GB). From then on they go straight from the SSD into memory lent
 to the NPU, past the page cache. The encoder starts while they arrive. After
 five minutes without a request the server gives the memory back.
 
-@SSD@
+| | In memory | `--npu-weights` |
+| --- | ---: | ---: |
+| Server start | 3.0 s | 0.5 to 0.7 s |
+| Memory while in use | about 5.2 GB | about 3.7 GB |
+| Memory while idle | about 5.2 GB | about 0.5 GB |
+| 10 s recording, server in use | 0.30 s | 0.30 s |
+| 10 s recording, first one after idle | 0.30 s | 0.63 s |
+
+The first answer after idle is the median of 15 (0.59 to 0.65 s), on a PCIe 4.0
+SSD. All 270 Korean test sentences gave the same text
+both ways. Part of the memory saved while in use comes from a Gufo change that
+allocates NPU staging buffers only when they are needed.
 
 ## How it works
 
