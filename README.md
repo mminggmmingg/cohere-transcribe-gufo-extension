@@ -21,8 +21,34 @@ Ryzen AI Max+ PRO 395, Linux, December 8, 2026.
 - Gufo was main at dd841376 plus
   [gufo#1793](https://github.com/gufo-org/gufo/pull/1793). Without that pull
   request the median is 0.44 to 0.45 s.
-- Loading takes 3 s once the weights are in the page cache. The server then
-  holds about 4.4 GB of memory.
+- Loading takes 3 s once the weights are in the page cache. The running server
+  takes about 5 GB of memory.
+
+Character errors on the FLEURS test sets of all 14 languages, against
+transformers (PyTorch, bf16) on the same recordings:
+
+| Language | Sentences | This extension | PyTorch | Same transcript |
+| --- | ---: | ---: | ---: | ---: |
+| Arabic | 282 | 3.86% | 3.86% | 278 |
+| Chinese | 349 | 5.53% | 5.59% | 328 |
+| Dutch | 251 | 2.54% | 2.53% | 242 |
+| English | 350 | 3.02% | 3.04% | 335 |
+| French | 332 | 2.76% | 2.88% | 322 |
+| German | 347 | 2.52% | 2.52% | 338 |
+| Greek | 333 | 3.58% | 3.49% | 310 |
+| Italian | 346 | 2.09% | 2.09% | 337 |
+| Japanese | 321 | 3.09% | 3.08% | 310 |
+| Korean | 270 | 1.83% | 1.82% | not compared |
+| Polish | 330 | 2.69% | 2.61% | 316 |
+| Portuguese | 349 | 3.19% | 3.18% | 337 |
+| Spanish | 348 | 1.99% | 1.99% | 340 |
+| Vietnamese | 347 | 4.20% | 4.06% | 321 |
+
+Both ran in clean mode with the language given, one recording per sentence.
+Only letters and digits count (`tests/fleurs.py`), so a number written in digits
+on one side and in words on the other counts as an error. One Arabic file is cut
+off in the data set and left out. The median time per sentence was 0.32 to
+0.46 s (Arabic not timed).
 
 ## Build
 
@@ -77,10 +103,10 @@ A 12.8 s sentence spends about 10 ms on features, 250 ms in the encoder and
 
 ## Limits
 
-- Accuracy is measured on Korean only. English and Japanese were tried on a few
-  recordings; the other languages were not tried.
+- FLEURS is read speech, recorded cleanly. Noisy rooms, telephone audio and
+  several speakers were not measured.
 - The NPU's bfp16 arithmetic rounds more than the reference, so a word can
-  differ from PyTorch's transcript.
+  differ from PyTorch's transcript: 4% of the sentences did.
 - Text only: no word timestamps, no live transcription, and `prompt` is ignored.
 - One recording at a time; further requests wait.
 - The smaller Cohere Transcribe 2 Nano is not supported. Windows is untested
