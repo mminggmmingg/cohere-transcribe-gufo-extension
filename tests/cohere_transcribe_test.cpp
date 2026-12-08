@@ -1,0 +1,139 @@
+// Checks the parts that need no NPU: the audio front end against transformers'
+// features, text handling, and the AVX-512 kernels against plain loops.
+// Usage: cohere_transcribe_test FIXTURES [MODEL_DIR]; with a model directory
+// it also checks the tokenizer.
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <numbers>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "audio.hpp"
+#include "bf16.hpp"
+#include "int8_matrix.hpp"
+#include "kernels_check.hpp"
+#include "text.hpp"
+
+namespace ct = cohere_transcribe;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool ok, const char* what) {
+  std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+  failures += !ok;
+}
+
+void Audio(const std::filesystem::path& fixtures) {
+  std::vector<float> x(20800);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const double t = double(i) / ct::kSampleRate, pi = std::numbers::pi;
+    x[i] = float((0.3 * std::sin(2 * pi * (200 + 1500 * t) * t) +
+                  0.05 * std::sin(2 * pi * 3100 * t)) *
+                 (0.2 + std::pow(std::sin(5 * t), 2)));
+  }
+  const auto mel = ct::LogMel(x);
+  std::ifstream file(fixtures / "mel.f32", std::ios::binary);
+  const std::string bytes{std::istreambuf_iterator<char>(file), {}};
+  std::vector<float> reference(bytes.size() / sizeof(float));
+  std::memcpy(reference.data(), bytes.data(), bytes.size());
+  double error = 0, power = 0;
+  if (mel.size() == reference.size())
+    for (std::size_t i = 0; i < mel.size(); ++i) {
+      error += std::pow(mel[i] - reference[i], 2);
+      power += std::pow(reference[i], 2);
+    }
+  std::printf("     mel: %zu frames, relative error %.1e\n",
+              mel.size() / ct::kMels, std::sqrt(error / power));
+  Check(power > 0 && std::sqrt(error / power) < 2e-2,
+        "features match transformers");
+
+  Check(ct::SplitAudio(std::vector<float>(35 * ct::kSampleRate)).size() == 1,
+        "35 s stay whole");
+  std::vector<float> noise(80 * ct::kSampleRate, 0.1f);
+  std::fill_n(noise.begin() + 32 * ct::kSampleRate, ct::kSampleRate / 5, 0.f);
+  const auto pieces = ct::SplitAudio(noise);
+  Check(pieces.size() == 3 && pieces[0].second == 32 * ct::kSampleRate &&
+            pieces[1].first == pieces[0].second &&
+            pieces.back().second == noise.size(),
+        "long audio splits at the quiet point");
+}
+
+void Languages() {
+  Check(ct::LanguageCode("ko") == "ko" && ct::LanguageCode("Korean") == "ko" &&
+            ct::LanguageCode("") == "unklang" && ct::LanguageCode("xx").empty(),
+        "language names and codes");
+  Check(ct::Join("a", "b", "en") == "a b" && ct::Join("", "b", "en") == "b" &&
+            ct::Join("今日", "明日", "ja") == "今日明日" &&
+            ct::Join("今日", "明日", "unklang") == "今日明日" &&
+            ct::Join("오늘", "내일", "unklang") == "오늘 내일",
+        "pieces join with the language's spacing");
+}
+
+void Tokenizer(const std::filesystem::path& model) {
+  const ct::Text text(model / "tokenizer.json");
+  Check(text.Prompt("ko", true) ==
+            std::vector<std::int32_t>{13764, 7, 4, 5, 222, 110},
+        "prompt tokens");
+  // The bytes of U+D55C as byte tokens (<0x00> is 255).
+  const std::vector<std::int32_t> ids{255 + 0xed, 255 + 0x95, 255 + 0x9c};
+  const std::span<const std::int32_t> all(ids);
+  Check(text.Decode(all) == "한" && text.Decode(all.first(2), true).empty() &&
+            text.Decode(all.first(1)) == "�",
+        "byte tokens join into characters");
+}
+
+void Kernels() {
+  std::mt19937 rng(7);
+  std::normal_distribution<float> normal;
+  constexpr int kOut = 37, kIn = 1024;
+  std::vector<std::uint16_t> w(kOut * kIn);
+  std::vector<float> x(kIn), y(kOut);
+  for (auto& v : w) {
+    const float f = normal(rng);
+    std::uint32_t bits;
+    std::memcpy(&bits, &f, sizeof(bits));
+    v = std::uint16_t(bits >> 16);
+  }
+  for (float& v : x)
+    v = normal(rng);
+  ct::Int8Matrix matrix(kOut, kIn);
+  ct::Int8Matrix::Vector q;
+  for (int r = 0; r < kOut; ++r)
+    matrix.SetRow(r, w.data() + r * kIn);
+  ct::Int8Matrix::Quantize(x.data(), kIn, &q);
+  matrix.Multiply(q, y.data(), 0, kOut);
+  double error = 0, power = 0;
+  for (int r = 0; r < kOut; ++r) {
+    double sum = 0;
+    for (int i = 0; i < kIn; ++i)
+      sum += double(ct::FromBf16(w[r * kIn + i])) * x[i];
+    error += std::pow(y[r] - sum, 2);
+    power += sum * sum;
+  }
+  std::printf("     int8: relative error %.1e\n", std::sqrt(error / power));
+  Check(std::sqrt(error / power) < 1.5e-2, "int8 products");
+  Check(AttentionError() < 1e-5, "attention of one head");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2)
+    return 2;
+  Audio(argv[1]);
+  Languages();
+  if (__builtin_cpu_supports("avx512vnni") &&
+      __builtin_cpu_supports("avx512bf16"))
+    Kernels();
+  if (argc > 2)
+    Tokenizer(argv[2]);
+  return failures != 0;
+}

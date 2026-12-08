@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "name": "cohere_transcribe",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "entry": "cohere_transcribe_register",
+  "registration_target": "gufo_cohere_transcribe",
+  "depends": [],
+  "platforms": ["linux"],
+  "providers": [
+    {
+      "id": "cohere-transcribe-2",
+      "capability": "speech_recognition",
+      "keys": ["safetensors:cohere_asr_v2"],
+      "model_ids": ["cohere-transcribe-2"],
+      "target": "gufo_cohere_transcribe",
+      "entry": "cohere_transcribe_provider_register"
+    }
+  ],
+  "options": [
+    {
+      "name": "--clean",
+      "type": "boolean",
+      "commands": ["serve asr", "transcribe"],
+      "providers": ["cohere-transcribe-2"],
+      "help": "Leave out fillers and repetitions (default: transcribe them)"
+    },
+    {
+      "name": "--cpu-threads",
+      "type": "integer",
+      "commands": ["serve asr", "transcribe"],
+      "providers": ["cohere-transcribe-2"],
+      "help": "CPU threads that work beside the NPU (default: 2)"
+    }
+  ],
+  "models": [
+    {
+      "id": "cohere-transcribe-2",
+      "provider": "cohere-transcribe-2",
+      "license": "apache-2.0",
+      "description": "Cohere Transcribe 2 (2B), safetensors, for the XDNA 2 NPU",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "entry": ".",
+          "source": {
+            "hf": "CohereLabs/cohere-transcribe-2.0",
+            "revision": "48365bd792a8542f8a833ee468c261106a9dc80d"
+          },
+          "include": ["config.json", "model.safetensors", "tokenizer.json"]
+        }
+      ]
+    }
+  ],
+  "targets": {
+    "gufo_cohere_transcribe": { "requires": [] },
+    "cohere_transcribe_test": { "requires": ["testing"], "role": "test" }
+  },
+  "licenses": ["LICENSE"]
+}
