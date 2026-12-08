@@ -45,6 +45,10 @@ Weights::~Weights() {
   munmap(const_cast<std::byte*>(data_), size_);
 }
 
+void Weights::DropPages() const {
+  madvise(const_cast<std::byte*>(data_), size_, MADV_DONTNEED);
+}
+
 std::span<const std::uint16_t> Weights::Bf16(
     const std::string& name, std::initializer_list<std::uint64_t> shape) const {
   const auto it = tensors_.find(name);

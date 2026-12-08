@@ -31,6 +31,20 @@
       "commands": ["serve asr", "transcribe"],
       "providers": ["cohere-transcribe-2"],
       "help": "CPU threads that work beside the NPU (default: 2)"
+    },
+    {
+      "name": "--npu-weights",
+      "type": "path",
+      "commands": ["serve asr"],
+      "providers": ["cohere-transcribe-2"],
+      "help": "Packed weights file, written on first use (2.6 GB): loads straight from the SSD and frees the memory when idle"
+    },
+    {
+      "name": "--unload-after",
+      "type": "integer",
+      "commands": ["serve asr"],
+      "providers": ["cohere-transcribe-2"],
+      "help": "With --npu-weights: seconds without a request before the memory is freed (default: 300)"
     }
   ],
   "models": [

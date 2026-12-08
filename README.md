@@ -85,6 +85,8 @@ file.
 | --- | --- |
 | `--clean` | Leave out fillers and repetitions. By default they are transcribed. |
 | `--cpu-threads N` | CPU threads that work beside the NPU (default 2) |
+| `--npu-weights FILE` | Keep packed weights in this file and free the memory when idle ([below](#weights-from-the-ssd)) |
+| `--unload-after SECONDS` | With `--npu-weights`: idle time before the memory is freed (default 300) |
 
 - **Languages:** Arabic, Chinese, Dutch, English, French, German, Greek,
   Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. Give
@@ -94,6 +96,15 @@ file.
   long, over HTTP as with `gufo transcribe`.
 - The NPU pins the weights, so the process needs a high `memlock` limit, such as
   `ulimit -l unlimited` (in Docker, `--ulimit memlock=-1`).
+
+## Weights from the SSD
+
+`gufo serve asr` with `--npu-weights FILE` writes the NPU's packed weights to
+FILE once (2.6 GB). From then on they go straight from the SSD into memory lent
+to the NPU, past the page cache. The encoder starts while they arrive. After
+five minutes without a request the server gives the memory back.
+
+@SSD@
 
 ## How it works
 

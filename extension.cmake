@@ -10,6 +10,7 @@ gufo_extension_target(
     src/audio.cpp
     src/int8_matrix.cpp
     src/model.cpp
+    src/packed_weights.cpp
     src/provider.cpp
     src/text.cpp
     src/weights.cpp

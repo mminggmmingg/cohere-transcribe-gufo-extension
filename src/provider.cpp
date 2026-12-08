@@ -1,6 +1,7 @@
 // Registers Cohere Transcribe 2 as a Gufo speech recognition provider.
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,7 @@
 
 #include "audio.hpp"
 #include "model.hpp"
+#include "packed_weights.hpp"
 #include "text.hpp"
 
 namespace cohere_transcribe {
@@ -85,22 +87,57 @@ bool Resolve(std::string_view root, std::string* error) {
   return problem.empty();
 }
 
+// The packed weights depend on the checkpoint and on BfpGemm's tile layout.
+std::string PackingKey(const fs::path& weights) {
+  return "cohere-transcribe-2 bfpgemm-1 " +
+         std::to_string(fs::file_size(weights)) + " " +
+         std::to_string(
+             fs::last_write_time(weights).time_since_epoch().count());
+}
+
+struct RunnerOptions {
+  unsigned threads;
+  bool clean;
+  fs::path packed;  // empty: the weights stay in memory
+  std::chrono::seconds unload_after;
+};
+
 class Runner final : public ext::AsrRunner {
 public:
-  Runner(const fs::path& root, unsigned threads, bool clean)
-      : share_(std::max(1u, std::thread::hardware_concurrency() / threads)),
-        clean_(clean),
+  Runner(const fs::path& root, const RunnerOptions& options)
+      : share_(std::max(1u,
+                        std::thread::hardware_concurrency() / options.threads)),
+        clean_(options.clean),
+        unload_after_(options.unload_after),
         weights_(root / "model.safetensors"),
         text_(root / "tokenizer.json"),
         device_(gufo::npu::Device::Open()),
+        packed_file_(
+            options.packed.empty()
+                ? nullptr
+                : std::make_unique<PackedWeights>(
+                      options.packed, PackingKey(root / "model.safetensors"))),
+        adopt_(packed_file_ && packed_file_->Open()),
         first_(Arena()),
         second_(Arena()),
-        encoder_(weights_, first_, second_),
-        decoder_(weights_, second_) {
+        packed_(std::move(packed_file_)),
+        loading_((adopt_ ? packed_->Load({&first_, &second_}) : void(), 0)),
+        encoder_(weights_, first_, second_, adopt_),
+        decoder_(weights_, second_, adopt_) {
+    if (packed_ && !adopt_) {
+      packed_->Write({&first_, &second_});
+      packed_->Load({&first_, &second_});
+    }
     // The first dispatch of each shape builds its instruction stream.
     const std::vector<float> silence(kSampleRate);
-    const gufo::npu::host::SharePool pool(0, share_);
-    (void)encoder_.Run(LogMel(silence), {});
+    {
+      const gufo::npu::host::SharePool pool(0, share_);
+      (void)encoder_.Run(LogMel(silence), {}, Waiter());
+    }
+    weights_.DropPages();
+    last_use_ = Clock::now();
+    if (packed_)
+      unloader_ = std::jthread([this](std::stop_token stop) { Unload(stop); });
   }
 
   std::string ModelId() const override { return "cohere-transcribe-2"; }
@@ -148,6 +185,12 @@ public:
         }
       result->timings.queue_ms = Milliseconds(queued);
 
+      struct Use {
+        Clock::time_point& last;
+        ~Use() { last = Clock::now(); }
+      } use{last_use_};
+      if (packed_ && !packed_->loaded())
+        packed_->Load({&first_, &second_});
       const gufo::npu::host::SharePool pool(0, share_);
       for (const auto& [begin, end] : SplitAudio(samples)) {
         if (end - begin < kSampleRate / 10)
@@ -158,13 +201,15 @@ public:
         result->timings.feature_extraction_ms += Milliseconds(step);
 
         step = Clock::now();
-        const auto encoded = encoder_.Run(mel, cancelled);
+        const auto encoded = encoder_.Run(mel, cancelled, Waiter());
         if (encoded.empty())
           return fail("cancelled");
         result->audio_tokens += encoded.size() / Encoder::kDim;
         result->timings.audio_encoder_ms += Milliseconds(step);
 
         step = Clock::now();
+        if (packed_)
+          packed_->Wait(1, second_.arena_used());
         bool stopped = false;
         const auto ids = decoder_.Run(
             encoded, prompt,
@@ -194,10 +239,32 @@ public:
   }
 
 private:
-  // Half of the model: an arena holds at most 2 GiB.
+  Wait Waiter() {
+    if (!packed_)
+      return {};
+    return
+        [this](int arena, std::size_t bytes) { packed_->Wait(arena, bytes); };
+  }
+
+  // Gives the weights' memory back after `unload_after_` without a request.
+  void Unload(const std::stop_token& stop) {
+    std::mutex sleep;
+    std::condition_variable_any wake;
+    while (!stop.stop_requested()) {
+      std::unique_lock nap(sleep);
+      wake.wait_for(nap, stop, std::chrono::seconds(1), [] { return false; });
+      const std::unique_lock lock(mutex_, std::try_to_lock);
+      if (lock && packed_->loaded() &&
+          Clock::now() - last_use_ >= unload_after_)
+        packed_->Release();
+    }
+  }
+
+  // Half of the model: an arena holds at most 2 GiB. With a packed file, the
+  // memory comes with Load.
   gufo::npu::BfpGemm Arena() {
     return gufo::npu::BfpGemm::Open(device_, gufo::npu::FindDesign("bfpgemm"),
-                                    std::size_t(1600) << 20);
+                                    adopt_ ? 4096 : std::size_t(1600) << 20);
   }
 
   static bool Decode(std::span<const std::byte> bytes,
@@ -224,13 +291,20 @@ private:
 
   unsigned share_;  // of the hardware threads: one part in `share_`
   bool clean_;
+  std::chrono::seconds unload_after_;
   std::timed_mutex mutex_;  // one recording at a time
+  Clock::time_point last_use_;
   Weights weights_;
   Text text_;
   gufo::npu::Device device_;
+  std::unique_ptr<PackedWeights> packed_file_;  // until packed_ takes it
+  bool adopt_;  // the packed file exists: upload nothing
   gufo::npu::BfpGemm first_, second_;
+  std::unique_ptr<PackedWeights> packed_;  // goes before the arenas it fills
+  int loading_;  // starts the reads before the encoder takes its places
   Encoder encoder_;
   Decoder decoder_;
+  std::jthread unloader_;
 };
 
 std::unique_ptr<ext::AsrRunner> CreateWithOptions(
@@ -251,12 +325,20 @@ std::unique_ptr<ext::AsrRunner> CreateWithOptions(
       ext::FindOption<std::int64_t>(options.provider_options, "--cpu-threads");
   const auto* clean =
       ext::FindOption<bool>(options.provider_options, "--clean");
+  const auto* packed =
+      ext::FindOption<std::string>(options.provider_options, "--npu-weights");
+  const auto* unload =
+      ext::FindOption<std::int64_t>(options.provider_options, "--unload-after");
+  if (unload && (!packed || *unload < 0))
+    return fail("--unload-after needs --npu-weights and at least 0 seconds");
   const std::int64_t count = threads ? *threads : kDefaultThreads;
   if (count < 1 || count > std::int64_t(std::thread::hardware_concurrency()))
     return fail("--cpu-threads must be between 1 and the CPU's threads");
   try {
-    return std::make_unique<Runner>(options.model_root, unsigned(count),
-                                    clean && *clean);
+    return std::make_unique<Runner>(
+        options.model_root,
+        RunnerOptions{unsigned(count), clean && *clean, packed ? *packed : "",
+                      std::chrono::seconds(unload ? *unload : 300)});
   } catch (const std::exception& e) {
     return fail(e.what());
   }

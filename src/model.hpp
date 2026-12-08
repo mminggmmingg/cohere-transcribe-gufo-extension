@@ -19,18 +19,23 @@
 namespace cohere_transcribe {
 
 using Cancelled = std::function<bool()>;
+/// Returns when the first `bytes` of weight arena 0 or 1 are loaded.
+using Wait = std::function<void(int arena, std::size_t bytes)>;
 
 class Encoder {
 public:
   static constexpr int kDim = 1280, kLayers = 48;
 
+  /// With `adopt`, the matrices only take their places in the arenas, which
+  /// someone else fills.
   Encoder(const Weights& weights, gufo::npu::BfpGemm& first,
-          gufo::npu::BfpGemm& second);
+          gufo::npu::BfpGemm& second, bool adopt);
 
   /// Encodes [frames][kMels] features into rows of kDim, one per 80 ms.
   /// Returns no rows when cancelled.
   [[nodiscard]] std::vector<float> Run(std::span<const float> mel,
-                                       const Cancelled& cancelled);
+                                       const Cancelled& cancelled,
+                                       const Wait& wait = {});
 
 private:
   static constexpr int kInner = 3840, kHeads = 8, kHeadDim = kDim / kHeads,
@@ -42,6 +47,8 @@ private:
   };
   struct Layer {
     gufo::npu::BfpGemm* gemm;
+    int arena;
+    std::size_t arena_end;
     FeedForward before, after;
     std::vector<float> attention_norm, query_norm, key_norm, output_bias;
     int qkv, output;
@@ -64,6 +71,7 @@ private:
   std::vector<float> first_conv_, first_conv_bias_, input_bias_, final_norm_;
   Downsample downsample_[2];
   int input_{};
+  std::size_t input_end_{};
   std::vector<Layer> layers_;
   // Work buffers, kept between requests.
   std::vector<float> normed_, product_, padded_, rope_;
@@ -74,7 +82,7 @@ class Decoder {
 public:
   static constexpr int kDim = 1024, kLayers = 8;
 
-  Decoder(const Weights& weights, gufo::npu::BfpGemm& gemm);
+  Decoder(const Weights& weights, gufo::npu::BfpGemm& gemm, bool adopt);
 
   /// Greedy tokens after `prompt` for the encoder's rows, up to the end token
   /// or `most` tokens. `on_token` sees the tokens so far; false stops.

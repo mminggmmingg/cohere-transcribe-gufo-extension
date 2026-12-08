@@ -45,6 +45,13 @@ std::vector<T> Interleave(std::span<const T> gate, std::span<const T> value,
   return out;
 }
 
+// Uploads the matrix `weights` returns, or only takes its place in an arena
+// that is filled from a file.
+template<typename Weights>
+int Place(bool adopt, BfpGemm& gemm, int n, int k, const Weights& weights) {
+  return adopt ? gemm.Adopt(n, k) : gemm.UploadBf16(n, k, weights());
+}
+
 // x += scale * (y + bias), row by row.
 void Add(float* x, const float* y, const std::vector<float>& bias, int rows,
          float scale) {
@@ -106,7 +113,7 @@ void Silu(std::vector<float>& x, const std::vector<float>& bias) {
 
 }  // namespace
 
-Encoder::Encoder(const Weights& w, BfpGemm& first, BfpGemm& second)
+Encoder::Encoder(const Weights& w, BfpGemm& first, BfpGemm& second, bool adopt)
     : input_gemm_(first) {
   // [256][1][3][3] filters as [3][3][256].
   const auto filter = [&](const std::string& name) {
@@ -126,15 +133,16 @@ Encoder::Encoder(const Weights& w, BfpGemm& first, BfpGemm& second)
     downsample_[i] = {
         filter(depthwise), w.Floats(depthwise + ".bias", {kChannels}),
         w.Floats(pointwise + ".bias", {kChannels}),
-        first.UploadBf16(
-            kChannels, kChannels,
-            w.Bf16(pointwise + ".weight", {kChannels, kChannels, 1, 1}))};
+        Place(adopt, first, kChannels, kChannels, [&] {
+          return w.Bf16(pointwise + ".weight", {kChannels, kChannels, 1, 1});
+        })};
   }
   constexpr int kPooled = kChannels * kMels / 8;
-  input_ = first.UploadBf16(kDim, kPooled,
-                            w.Bf16(pre + "out.weight", {kDim, kPooled}));
+  input_ = Place(adopt, first, kDim, kPooled,
+                 [&] { return w.Bf16(pre + "out.weight", {kDim, kPooled}); });
   input_bias_ = w.Floats(pre + "out.bias", {kDim});
   final_norm_ = w.Floats("encoder.final_norm.weight", {kDim});
+  input_end_ = first.arena_used();
 
   layers_.resize(kLayers);
   for (int l = 0; l < kLayers; ++l) {
@@ -150,27 +158,29 @@ Encoder::Encoder(const Weights& w, BfpGemm& first, BfpGemm& second)
       ff.norm = w.Floats(p + "norm_" + name + ".weight", {kDim});
       ff.gate_up_bias = Interleave<float>(gate, up, kInner);
       ff.down_bias = w.Floats(f + "down_proj.bias", {kDim});
-      ff.gate_up = gemm.UploadBf16(
-          2 * kInner, kDim,
-          Interleave(w.Bf16(f + "gate_proj.weight", {kInner, kDim}),
-                     w.Bf16(f + "up_proj.weight", {kInner, kDim}), kInner));
-      ff.down = gemm.UploadBf16(kDim, kInner,
-                                w.Bf16(f + "down_proj.weight", {kDim, kInner}));
+      ff.gate_up = Place(adopt, gemm, 2 * kInner, kDim, [&] {
+        return Interleave(w.Bf16(f + "gate_proj.weight", {kInner, kDim}),
+                          w.Bf16(f + "up_proj.weight", {kInner, kDim}), kInner);
+      });
+      ff.down = Place(adopt, gemm, kDim, kInner, [&] {
+        return w.Bf16(f + "down_proj.weight", {kDim, kInner});
+      });
       return ff;
     };
     layer.before = feed_forward("feed_forward1");
 
     const std::string a = p + "self_attn.";
     layer.attention_norm = w.Floats(p + "norm_self_att.weight", {kDim});
-    layer.qkv =
-        gemm.UploadBf16(3 * kDim, kDim,
-                        Stack({w.Bf16(a + "linear_q.weight", {kDim, kDim}),
-                               w.Bf16(a + "linear_k.weight", {kDim, kDim}),
-                               w.Bf16(a + "linear_v.weight", {kDim, kDim})}));
+    layer.qkv = Place(adopt, gemm, 3 * kDim, kDim, [&] {
+      return Stack({w.Bf16(a + "linear_q.weight", {kDim, kDim}),
+                    w.Bf16(a + "linear_k.weight", {kDim, kDim}),
+                    w.Bf16(a + "linear_v.weight", {kDim, kDim})});
+    });
     layer.query_norm = w.Floats(a + "q_norm.weight", {kHeadDim});
     layer.key_norm = w.Floats(a + "k_norm.weight", {kHeadDim});
-    layer.output = gemm.UploadBf16(
-        kDim, kDim, w.Bf16(a + "linear_out.weight", {kDim, kDim}));
+    layer.output = Place(adopt, gemm, kDim, kDim, [&] {
+      return w.Bf16(a + "linear_out.weight", {kDim, kDim});
+    });
     layer.output_bias = w.Floats(a + "linear_out.bias", {kDim});
 
     const std::string c = p + "conv.";
@@ -179,9 +189,10 @@ Encoder::Encoder(const Weights& w, BfpGemm& first, BfpGemm& second)
     const auto in = w.Bf16(c + "pointwise_conv1.weight", {2 * kDim, kDim, 1});
     const auto in_bias = w.Floats(c + "pointwise_conv1.bias", {2 * kDim});
     const std::span<const float> bias(in_bias);
-    layer.conv_in = gemm.UploadBf16(
-        2 * kDim, kDim,
-        Interleave(in.subspan(in.size() / 2), in.first(in.size() / 2), kDim));
+    layer.conv_in = Place(adopt, gemm, 2 * kDim, kDim, [&] {
+      return Interleave(in.subspan(in.size() / 2), in.first(in.size() / 2),
+                        kDim);
+    });
     layer.conv_in_bias = Interleave(bias.subspan(kDim), bias.first(kDim), kDim);
     // The batch norm is folded into the depthwise filter.
     const std::string n = c + "batch_norm.";
@@ -199,10 +210,13 @@ Encoder::Encoder(const Weights& w, BfpGemm& first, BfpGemm& second)
         layer.depthwise[k * kDim + i] = taps[i * kKernel + k] * scale;
       layer.depthwise_bias[i] = offset[i] + (tap_bias[i] - mean[i]) * scale;
     }
-    layer.conv_out = gemm.UploadBf16(
-        kDim, kDim, w.Bf16(c + "pointwise_conv2.weight", {kDim, kDim, 1}));
+    layer.conv_out = Place(adopt, gemm, kDim, kDim, [&] {
+      return w.Bf16(c + "pointwise_conv2.weight", {kDim, kDim, 1});
+    });
     layer.conv_out_bias = w.Floats(c + "pointwise_conv2.bias", {kDim});
     layer.after = feed_forward("feed_forward2");
+    layer.arena = l < kLayers / 2 ? 0 : 1;
+    layer.arena_end = gemm.arena_used();
   }
 }
 
@@ -331,7 +345,9 @@ void Encoder::Convolve(const Layer& layer, float* x, int rows) {
 }
 
 std::vector<float> Encoder::Run(std::span<const float> mel,
-                                const Cancelled& cancelled) {
+                                const Cancelled& cancelled, const Wait& wait) {
+  if (wait)
+    wait(0, input_end_);
   std::vector<float> x = Subsample(mel);
   const int rows = int(x.size() / kDim);
   normed_.resize(x.size());
@@ -348,6 +364,8 @@ std::vector<float> Encoder::Run(std::span<const float> mel,
   for (const Layer& layer : layers_) {
     if (cancelled && cancelled())
       return {};
+    if (wait)
+      wait(layer.arena, layer.arena_end);
     Apply(*layer.gemm, layer.before, x.data(), rows);
     Attend(layer, x.data(), rows);
     Convolve(layer, x.data(), rows);
@@ -396,7 +414,7 @@ void Attend(const float* q, const float* keys, const float* values,
 
 }  // namespace
 
-Decoder::Decoder(const Weights& w, BfpGemm& gemm) : gemm_(gemm) {
+Decoder::Decoder(const Weights& w, BfpGemm& gemm, bool adopt) : gemm_(gemm) {
   const std::string d = "transf_decoder._decoder.";
   constexpr int kHalf = kDim / 2;
   Bf16 cross;
@@ -431,10 +449,10 @@ Decoder::Decoder(const Weights& w, BfpGemm& gemm) : gemm_(gemm) {
       std::ranges::copy(w.Bf16(c + name, {kDim, kDim}),
                         std::back_inserter(cross));
   }
-  bridge_ = gemm.UploadBf16(
-      kDim, Encoder::kDim,
-      w.Bf16(d + "encoder_bridge.weight", {kDim, Encoder::kDim}));
-  cross_ = gemm.UploadBf16(2 * kDim * kLayers, kDim, cross);
+  bridge_ = Place(adopt, gemm, kDim, Encoder::kDim, [&] {
+    return w.Bf16(d + "encoder_bridge.weight", {kDim, Encoder::kDim});
+  });
+  cross_ = Place(adopt, gemm, 2 * kDim * kLayers, kDim, [&] { return cross; });
   final_norm_ = w.Floats(d + "final_norm.weight", {kDim});
   embedding_ =
       w.Bf16(d + "embedding.token_embedding.weight", {kVocabulary, kDim});

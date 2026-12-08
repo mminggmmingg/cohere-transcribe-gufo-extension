@@ -27,6 +27,10 @@ public:
       const std::string& name,
       std::initializer_list<std::uint64_t> shape) const;
 
+  /// Lets the kernel drop the file's pages from this process; reading a tensor
+  /// again brings them back.
+  void DropPages() const;
+
 private:
   struct Entry {
     std::vector<std::uint64_t> shape;
