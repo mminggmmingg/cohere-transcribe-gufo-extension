@@ -29,20 +29,20 @@ transformers (PyTorch, bf16) on the same recordings:
 
 | Language | Sentences | This extension | PyTorch | Same transcript |
 | --- | ---: | ---: | ---: | ---: |
-| Arabic | 282 | 3.86% | 3.86% | 278 |
-| Chinese | 349 | 5.53% | 5.59% | 328 |
-| Dutch | 251 | 2.54% | 2.53% | 242 |
-| English | 350 | 3.02% | 3.04% | 335 |
-| French | 332 | 2.76% | 2.88% | 322 |
-| German | 347 | 2.52% | 2.52% | 338 |
-| Greek | 333 | 3.58% | 3.49% | 310 |
-| Italian | 346 | 2.09% | 2.09% | 337 |
-| Japanese | 321 | 3.09% | 3.08% | 310 |
-| Korean | 270 | 1.83% | 1.82% | not compared |
-| Polish | 330 | 2.69% | 2.61% | 316 |
-| Portuguese | 349 | 3.19% | 3.18% | 337 |
+| Korean | 270 | 1.83% | 1.82% | 266 |
 | Spanish | 348 | 1.99% | 1.99% | 340 |
+| Italian | 346 | 2.09% | 2.09% | 337 |
+| German | 347 | 2.52% | 2.52% | 338 |
+| Dutch | 251 | 2.54% | 2.53% | 242 |
+| Polish | 330 | 2.69% | 2.61% | 316 |
+| French | 332 | 2.76% | 2.88% | 322 |
+| English | 350 | 3.02% | 3.04% | 335 |
+| Japanese | 321 | 3.09% | 3.08% | 310 |
+| Portuguese | 349 | 3.19% | 3.18% | 337 |
+| Greek | 333 | 3.58% | 3.49% | 310 |
+| Arabic | 282 | 3.86% | 3.86% | 278 |
 | Vietnamese | 347 | 4.20% | 4.06% | 321 |
+| Chinese | 349 | 5.53% | 5.59% | 328 |
 
 Both ran in clean mode with the language given, one recording per sentence.
 Only letters and digits count (`tests/fleurs.py`), so a number written in digits
@@ -50,9 +50,15 @@ on one side and in words on the other counts as an error. One Arabic file is cut
 off in the data set and left out. The median time per sentence was 0.32 to
 0.46 s (Arabic not timed).
 
-## Build
+## Install
 
-Follow Gufo's [build guide](https://github.com/gufo-org/gufo/blob/main/docs/install.md),
+With Gufo 0.41.0 or newer:
+
+```sh
+gufo extension install https://github.com/mminggmmingg/cohere-transcribe-gufo-extension@v0.1.1
+```
+
+To build it into Gufo instead, follow Gufo's [build guide](https://github.com/gufo-org/gufo/blob/main/docs/install.md),
 then point a checkout at this repository:
 
 ```sh
@@ -60,7 +66,7 @@ cmake --preset release -DGUFO_EXTENSION_DIRS=/absolute/path/to/cohere-transcribe
 cmake --build --preset release --target gufo
 ```
 
-It needs Linux, a Strix Halo NPU with the `amdxdna` driver and XRT, and a CPU
+The extension needs Linux, a Strix Halo NPU with the `amdxdna` driver and XRT, and a CPU
 with AVX-512 VNNI and BF16. No HIP code is used.
 
 ## Use

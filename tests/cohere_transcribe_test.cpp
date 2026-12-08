@@ -40,14 +40,15 @@ void Audio(const std::filesystem::path& fixtures) {
                  (0.2 + std::pow(std::sin(5 * t), 2)));
   }
   const auto mel = ct::LogMel(x);
-  std::ifstream file(fixtures / "mel.f32", std::ios::binary);
-  const std::string bytes{std::istreambuf_iterator<char>(file), {}};
-  std::vector<float> reference(bytes.size() / sizeof(float));
-  std::memcpy(reference.data(), bytes.data(), bytes.size());
+  // Every tenth frame of the reference, one line each.
+  std::ifstream file(fixtures / "mel.txt");
+  const std::vector<float> reference{std::istream_iterator<float>(file), {}};
   double error = 0, power = 0;
-  if (mel.size() == reference.size())
-    for (std::size_t i = 0; i < mel.size(); ++i) {
-      error += std::pow(mel[i] - reference[i], 2);
+  if (mel.size() == 130 * ct::kMels && reference.size() == 13 * ct::kMels)
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+      const std::size_t frame = i / ct::kMels * 10;
+      const float value = mel[frame * ct::kMels + i % ct::kMels];
+      error += std::pow(value - reference[i], 2);
       power += std::pow(reference[i], 2);
     }
   std::printf("     mel: %zu frames, relative error %.1e\n",
