@@ -104,6 +104,11 @@ FILE once (2.6 GB). From then on they go straight from the SSD into memory lent
 to the NPU, past the page cache. The encoder starts while they arrive. After
 five minutes without a request the server gives the memory back.
 
+This needs a Gufo build with
+[gufo#1800](https://github.com/gufo-org/gufo/pull/1800) and
+[gufo#1801](https://github.com/gufo-org/gufo/pull/1801), which were merged
+after Gufo 0.41.0. With Gufo 0.41.0, use the `main` branch.
+
 | | In memory | `--npu-weights` |
 | --- | ---: | ---: |
 | Server start | 3.0 s | 0.5 to 0.7 s |
