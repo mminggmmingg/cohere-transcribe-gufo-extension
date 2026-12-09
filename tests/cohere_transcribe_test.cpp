@@ -1,17 +1,23 @@
 // Checks the parts that need no NPU: the audio front end against transformers'
-// features, text handling, and the AVX-512 kernels against plain loops.
+// features, text handling, reading a checkpoint, and the AVX-512 kernels
+// against plain loops.
 // Usage: cohere_transcribe_test FIXTURES [MODEL_DIR]; with a model directory
 // it also checks the tokenizer.
+
+#include <unistd.h>
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <numbers>
 #include <random>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "audio.hpp"
@@ -19,6 +25,7 @@
 #include "int8_matrix.hpp"
 #include "kernels_check.hpp"
 #include "text.hpp"
+#include "weights.hpp"
 
 namespace ct = cohere_transcribe;
 
@@ -124,6 +131,61 @@ void Kernels() {
   Check(AttentionError() < 1e-5, "attention of one head");
 }
 
+// A safetensors file with the BF16 tensor "w" = {1, 2}: its header is padded
+// with `pad` spaces, and `payload` of the tensor's 4 bytes follow it.
+void WriteCheckpoint(const std::filesystem::path& path, std::size_t pad,
+                     std::size_t payload = 4) {
+  std::string header =
+      R"({"w":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}})";
+  header.append(pad, ' ');
+  std::ofstream file(path, std::ios::binary);
+  for (int i = 0; i < 8; ++i)
+    file.put(char(std::uint64_t(header.size()) >> (8 * i)));
+  file << header;
+  file.write("\x80\x3f\x00\x40", std::streamsize(payload));
+}
+
+void Checkpoint() {
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("cohere_transcribe_test_" + std::to_string(getpid()));
+  std::filesystem::create_directories(dir);
+  const std::size_t header =
+      std::string_view(
+          R"({"w":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}})")
+          .size();
+  const std::size_t aligned = (8 - header % 8) % 8;  // payload at 8 bytes
+  // Why reading "w" fails; empty when it does not.
+  const auto refusal = [](const std::filesystem::path& path,
+                          std::initializer_list<std::uint64_t> shape) {
+    try {
+      const ct::Weights weights(path);
+      (void)weights.Bf16("w", shape);
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+
+  WriteCheckpoint(dir / "good.safetensors", aligned);
+  try {
+    const ct::Weights weights(dir / "good.safetensors");
+    Check(weights.Floats("w", {2}) == std::vector<float>{1, 2},
+          "a checkpoint's tensor");
+  } catch (const std::exception& e) {
+    std::printf("     %s\n", e.what());
+    Check(false, "a checkpoint's tensor");
+  }
+  Check(!refusal(dir / "good.safetensors", {1, 2}).empty(),
+        "a tensor of another shape is refused");
+  WriteCheckpoint(dir / "odd.safetensors", aligned + 1);
+  Check(refusal(dir / "odd.safetensors", {2}).ends_with("2-byte boundary"),
+        "a tensor off a 2-byte boundary is refused");
+  WriteCheckpoint(dir / "cut.safetensors", aligned, 2);
+  Check(!refusal(dir / "cut.safetensors", {2}).empty(),
+        "a cut checkpoint is refused");
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -131,6 +193,7 @@ int main(int argc, char** argv) {
     return 2;
   Audio(argv[1]);
   Languages();
+  Checkpoint();
   if (__builtin_cpu_supports("avx512vnni") &&
       __builtin_cpu_supports("avx512bf16"))
     Kernels();

@@ -30,7 +30,7 @@ public:
 private:
   struct Entry {
     std::vector<std::uint64_t> shape;
-    std::uint64_t begin;
+    std::uint64_t begin, end;  // bytes from the start of the file
   };
   const std::byte* data_{};
   std::size_t size_{};

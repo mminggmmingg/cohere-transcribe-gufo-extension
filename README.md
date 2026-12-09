@@ -90,7 +90,8 @@ file.
   Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. Give
   the language when you know it, above all for recordings under 4 s.
 - **Long recordings** are cut at a quiet point after 30 to 35 s, as the
-  reference does, and the texts joined.
+  reference does, and the texts joined. A recording can be up to 30 minutes
+  long, over HTTP as with `gufo transcribe`.
 - The NPU pins the weights, so the process needs a high `memlock` limit, such as
   `ulimit -l unlimited` (in Docker, `--ulimit memlock=-1`).
 

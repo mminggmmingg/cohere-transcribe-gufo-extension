@@ -33,7 +33,8 @@ Weights::Weights(const std::filesystem::path& file) {
     const auto header = gufo::safetensors::Parse({data_, size_});
     for (const auto& t : header.tensors)
       if (t.dtype == gufo::safetensors::Dtype::kBF16)
-        tensors_[t.name] = {t.shape, header.payload_offset + t.begin};
+        tensors_[t.name] = {t.shape, header.payload_offset + t.begin,
+                            header.payload_offset + t.end};
   } catch (...) {
     munmap(map, size_);
     throw;
@@ -52,7 +53,17 @@ std::span<const std::uint16_t> Weights::Bf16(
                              " of the expected shape");
   const std::size_t n = std::accumulate(shape.begin(), shape.end(),
                                         std::size_t(1), std::multiplies<>());
-  return {reinterpret_cast<const std::uint16_t*>(data_ + it->second.begin), n};
+  // Gufo's reader already keeps the offsets inside the file. Check the span
+  // here as well, and that the values can be read as 16-bit words.
+  const Entry& entry = it->second;
+  if (entry.begin > entry.end || entry.end > size_ ||
+      entry.end - entry.begin != n * sizeof(std::uint16_t))
+    throw std::runtime_error("the BF16 tensor " + name +
+                             " does not lie within the checkpoint");
+  if (entry.begin % alignof(std::uint16_t) != 0)
+    throw std::runtime_error("the BF16 tensor " + name +
+                             " does not start on a 2-byte boundary");
+  return {reinterpret_cast<const std::uint16_t*>(data_ + entry.begin), n};
 }
 
 std::vector<float> Weights::Floats(

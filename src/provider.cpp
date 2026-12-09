@@ -28,6 +28,10 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kMaximumTokens = 512;  // prompt included
 constexpr std::int64_t kDefaultThreads = 2;
+// The longest recording decoded here, from the file that `gufo transcribe`
+// passes on; Gufo's server decodes its uploads itself, also up to 30 minutes.
+// At 16 kHz the samples take 115 MB.
+constexpr std::uint64_t kMaximumSeconds = 30 * 60;
 
 double Milliseconds(Clock::time_point since) {
   return std::chrono::duration<double, std::milli>(Clock::now() - since)
@@ -203,7 +207,7 @@ private:
       auto audio =
           gufo::core::DecodeAudio(bytes,
                                   {.formats = gufo::core::AudioFormats::kAll,
-                                   .max_seconds = 4 * 3600,
+                                   .max_seconds = kMaximumSeconds,
                                    .downmix_mono = true},
                                   cancelled);
       *out = audio.sample_rate == kSampleRate

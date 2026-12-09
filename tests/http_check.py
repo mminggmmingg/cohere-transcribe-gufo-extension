@@ -28,12 +28,12 @@ def read(path):
         return f.readframes(f.getnframes())
 
 
-def wav(pcm):
+def wav(pcm, rate=16000):
     out = io.BytesIO()
     with wave.open(out, "wb") as f:
         f.setnchannels(1)
         f.setsampwidth(2)
-        f.setframerate(16000)
+        f.setframerate(rate)
         f.writeframes(pcm)
     return out.getvalue()
 
@@ -93,6 +93,10 @@ def main():
     check(400 <= status < 500, "rejects a file that is not audio", f"{status} {body[:120]}")
     status, body = post(args.url, wav(clips[0]), language="xx")
     check(status >= 400, "rejects an unknown language", f"{status} {body[:120]}")
+    # 31 minutes at 1 kHz, within the server's 8 MiB request limit. Gufo refuses it
+    # before the extension sees it; `gufo transcribe` reaches the extension's limit.
+    status, body = post(args.url, wav(bytes(2000 * 31 * 60), rate=1000), language=args.language)
+    check(400 <= status < 500, "rejects a recording over 30 minutes", f"{status} {body[:120]}")
 
     status, body = post(args.url, wav(clips[0]), language=args.language, stream="true")
     events = [json.loads(line[6:]) for line in body.splitlines()
