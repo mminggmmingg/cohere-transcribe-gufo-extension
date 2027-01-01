@@ -4,8 +4,7 @@
 // Usage: cohere_transcribe_test FIXTURES [MODEL_DIR]; with a model directory
 // it also checks the tokenizer.
 
-#include <unistd.h>
-
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -22,8 +21,10 @@
 
 #include "audio.hpp"
 #include "bf16.hpp"
+#include "cpu.hpp"
 #include "int8_matrix.hpp"
 #include "kernels_check.hpp"
+#include "paths.hpp"
 #include "text.hpp"
 #include "weights.hpp"
 
@@ -147,7 +148,8 @@ void WriteCheckpoint(const std::filesystem::path& path, std::size_t pad,
 
 void Checkpoint() {
   const auto dir = std::filesystem::temp_directory_path() /
-                   ("cohere_transcribe_test_" + std::to_string(getpid()));
+                   ct::PathFromUtf8("cohere_transcribe_ä_" +
+                                    std::to_string(std::random_device{}()));
   std::filesystem::create_directories(dir);
   const std::size_t header =
       std::string_view(
@@ -194,9 +196,10 @@ int main(int argc, char** argv) {
   Audio(argv[1]);
   Languages();
   Checkpoint();
-  if (__builtin_cpu_supports("avx512vnni") &&
-      __builtin_cpu_supports("avx512bf16"))
+  if (ct::HasSimd())
     Kernels();
+  else
+    std::puts("skip AVX-512 kernels: required CPU or OS features unavailable");
   if (argc > 2)
     Tokenizer(argv[2]);
   return failures != 0;

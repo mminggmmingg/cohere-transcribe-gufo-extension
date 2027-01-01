@@ -17,8 +17,10 @@
 #include <thread>
 
 #include "audio.hpp"
+#include "cpu.hpp"
 #include "model.hpp"
 #include "packed_weights.hpp"
+#include "paths.hpp"
 #include "text.hpp"
 
 namespace cohere_transcribe {
@@ -67,21 +69,21 @@ bool ReadConfig(const fs::path& root, bool* supported) {
 
 bool Probe(std::string_view root) {
   bool supported = false;
-  return ReadConfig(fs::path(root), &supported);
+  return ReadConfig(PathFromUtf8(root), &supported);
 }
 
 bool Resolve(std::string_view root, std::string* error) {
-  const fs::path dir(root);
+  const fs::path dir = PathFromUtf8(root);
   bool supported = false;
   std::string problem;
   if (!ReadConfig(dir, &supported))
-    problem = "no Cohere Transcribe 2 config.json in " + dir.string();
+    problem = "no Cohere Transcribe 2 config.json in " + PathToUtf8(dir);
   else if (!supported)
     problem = "only the 2B cohere-transcribe-2.0 checkpoint is supported";
   else
     for (const char* name : {"model.safetensors", "tokenizer.json"})
       if (problem.empty() && !fs::is_regular_file(dir / name))
-        problem = "missing " + (dir / name).string();
+        problem = "missing " + PathToUtf8(dir / name);
   if (!problem.empty() && error)
     *error = problem;
   return problem.empty();
@@ -318,9 +320,9 @@ std::unique_ptr<ext::AsrRunner> CreateWithOptions(
     return fail("Cohere Transcribe 2 does not take --mmproj");
   if (!Resolve(options.model_root, error))
     return nullptr;
-  if (!__builtin_cpu_supports("avx512vnni") ||
-      !__builtin_cpu_supports("avx512bf16"))
-    return fail("this extension needs a CPU with AVX-512 VNNI and BF16");
+  if (!HasSimd())
+    return fail(
+        "Cohere Transcribe 2 requires AVX-512 VNNI and BF16 enabled by the OS");
   const auto* threads =
       ext::FindOption<std::int64_t>(options.provider_options, "--cpu-threads");
   const auto* clean =
@@ -337,14 +339,15 @@ std::unique_ptr<ext::AsrRunner> CreateWithOptions(
   RunnerOptions runner{
       .threads = unsigned(count),
       .clean = clean && *clean,
-      .packed = packed ? *packed : "",
+      .packed = packed ? PathFromUtf8(*packed) : fs::path{},
       .unload_after = std::chrono::seconds(unload ? *unload : 300)};
   try {
+    const auto root = PathFromUtf8(options.model_root);
     try {
-      return std::make_unique<Runner>(options.model_root, runner);
+      return std::make_unique<Runner>(root, runner);
     } catch (const StaleWeights&) {
       runner.repack = true;
-      return std::make_unique<Runner>(options.model_root, runner);
+      return std::make_unique<Runner>(root, runner);
     }
   } catch (const std::exception& e) {
     return fail(e.what());

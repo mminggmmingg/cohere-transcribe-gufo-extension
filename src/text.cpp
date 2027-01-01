@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "paths.hpp"
+
 namespace cohere_transcribe {
 namespace {
 
@@ -106,7 +108,8 @@ Text::Text(const std::filesystem::path& tokenizer) : pieces_(kVocabulary) {
   const auto* model = root.find("model");
   const auto* vocabulary = model ? model->find("vocab") : nullptr;
   if (!vocabulary || vocabulary->members().size() != pieces_.size())
-    throw std::runtime_error("unexpected vocabulary in " + tokenizer.string());
+    throw std::runtime_error("unexpected vocabulary in " +
+                             PathToUtf8(tokenizer));
   for (const auto& [piece, id] : vocabulary->members()) {
     std::string& text = pieces_.at(id.as_size(pieces_.size()));
     for (std::size_t i = 0; i < piece.size();)
@@ -118,7 +121,7 @@ Text::Text(const std::filesystem::path& tokenizer) : pieces_(kVocabulary) {
       }
   }
   if (pieces_[kFirstByte] != "<0x00>" || pieces_[kEndOfText] != "<|endoftext|>")
-    throw std::runtime_error("unexpected tokens in " + tokenizer.string());
+    throw std::runtime_error("unexpected tokens in " + PathToUtf8(tokenizer));
 }
 
 std::vector<std::int32_t> Text::Prompt(std::string_view code,

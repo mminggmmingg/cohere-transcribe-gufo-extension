@@ -2,12 +2,21 @@
 
 # Only the files that use these need AVX-512; provider.cpp checks the CPU first.
 set(_cohere_transcribe_avx512
-  "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512vnni;-mavx512bf16")
+  -mavx2 -mfma -mavx512f -mavx512bw -mavx512dq -mavx512vl -mavx512vnni -mavx512bf16)
+set(_cohere_transcribe_opt -O3)
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "Cohere Transcribe on Windows requires clang-cl")
+  endif()
+  list(TRANSFORM _cohere_transcribe_avx512 PREPEND "/clang:")
+  set(_cohere_transcribe_opt /clang:-O3 /utf-8 /clang:-Werror=unknown-argument)
+endif()
 
 gufo_extension_target(
   NAME gufo_cohere_transcribe
   SOURCES
     src/audio.cpp
+    src/cpu.cpp
     src/int8_matrix.cpp
     src/model.cpp
     src/packed_weights.cpp
@@ -20,7 +29,7 @@ gufo_extension_target(
 )
 
 if(TARGET gufo_cohere_transcribe)
-  target_compile_options(gufo_cohere_transcribe PRIVATE -O3)
+  target_compile_options(gufo_cohere_transcribe PRIVATE ${_cohere_transcribe_opt})
   target_include_directories(gufo_cohere_transcribe PUBLIC
     "$<BUILD_INTERFACE:${GUFO_EXTENSION_BUILD_ROOT}/src>")
   set_source_files_properties(
@@ -42,6 +51,7 @@ gufo_extension_target(
 )
 
 if(TARGET cohere_transcribe_test)
+  target_compile_options(cohere_transcribe_test PRIVATE ${_cohere_transcribe_opt})
   set_source_files_properties(
     "${CMAKE_CURRENT_LIST_DIR}/tests/kernels_check.cpp"
     TARGET_DIRECTORY cohere_transcribe_test

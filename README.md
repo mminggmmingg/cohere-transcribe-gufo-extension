@@ -53,6 +53,10 @@ off in the data set and left out. The median time per sentence was 0.32 to
 
 ## Install
 
+For native Windows x64 on AMD Strix Halo, see [Windows installation and build](windows/README.md).
+
+On Linux:
+
 With Gufo 0.42.0 or newer (for Gufo 0.41.0, use `@v0.1.1`):
 
 ```sh
@@ -67,8 +71,8 @@ cmake --preset release -DGUFO_EXTENSION_DIRS=/absolute/path/to/cohere-transcribe
 cmake --build --preset release --target gufo
 ```
 
-The extension needs Linux, a Strix Halo NPU with the `amdxdna` driver and XRT, and a CPU
-with AVX-512 VNNI and BF16. No HIP code is used.
+The extension needs a Strix Halo NPU with XRT and a CPU with AVX-512 VNNI and
+BF16. Linux uses the amdxdna driver and Windows uses the AMD NPU driver.
 
 ## Use
 
@@ -139,8 +143,7 @@ A 12.8 s sentence spends about 10 ms on features, 250 ms in the encoder and
   differ from PyTorch's transcript: 4% of the sentences did.
 - Text only: no word timestamps, no live transcription, and `prompt` is ignored.
 - One recording at a time; further requests wait.
-- The smaller Cohere Transcribe 2 Nano is not supported. Windows is untested
-  and not declared.
+- The smaller Cohere Transcribe 2 Nano is not supported.
 - Gufo's NPU headers are experimental, so a Gufo update can break the build.
 
 ## Tests
