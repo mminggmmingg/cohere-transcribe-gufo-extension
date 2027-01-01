@@ -4,8 +4,7 @@
 // Usage: cohere_transcribe_test FIXTURES [MODEL_DIR]; with a model directory
 // it also checks the tokenizer.
 
-#include <unistd.h>
-
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -22,8 +21,10 @@
 
 #include "audio.hpp"
 #include "bf16.hpp"
+#include "cpu.hpp"
 #include "int8_matrix.hpp"
 #include "kernels_check.hpp"
+#include "paths.hpp"
 #include "text.hpp"
 #include "weights.hpp"
 
@@ -118,6 +119,14 @@ void Kernels() {
     matrix.SetRow(r, w.data() + r * kIn);
   ct::Int8Matrix::Quantize(x.data(), kIn, &q);
   matrix.Multiply(q, y.data(), 0, kOut);
+  std::vector<float> one_row(kOut);
+  for (int r = 0; r < kOut; ++r)
+    matrix.Multiply(q, one_row.data(), r, r + 1);
+  Check(y == one_row, "blocked int8 products match single rows exactly");
+  for (int r = 1; r < kOut - 1; ++r)
+    one_row[r] = 0.f;
+  matrix.Multiply(q, one_row.data(), 1, kOut - 1);
+  Check(y == one_row, "int8 products allow unaligned row ranges");
   double error = 0, power = 0;
   for (int r = 0; r < kOut; ++r) {
     double sum = 0;
@@ -128,6 +137,17 @@ void Kernels() {
   }
   std::printf("     int8: relative error %.1e\n", std::sqrt(error / power));
   Check(std::sqrt(error / power) < 1.5e-2, "int8 products");
+  constexpr int kTailInputs = 1088;
+  const std::vector<std::uint16_t> ones(kTailInputs, 0x3f80);
+  const std::vector<float> input(kTailInputs, 1.f);
+  ct::Int8Matrix tail(4, kTailInputs);
+  for (int r = 0; r < tail.outputs(); ++r)
+    tail.SetRow(r, ones.data());
+  ct::Int8Matrix::Quantize(input.data(), kTailInputs, &q);
+  tail.Multiply(q, y.data(), 0, tail.outputs());
+  for (int r = 0; r < tail.outputs(); ++r)
+    Check(std::abs(y[r] - kTailInputs) < 0.001f,
+          "int8 products handle a partial correction block");
   Check(AttentionError() < 1e-5, "attention of one head");
 }
 
@@ -147,7 +167,8 @@ void WriteCheckpoint(const std::filesystem::path& path, std::size_t pad,
 
 void Checkpoint() {
   const auto dir = std::filesystem::temp_directory_path() /
-                   ("cohere_transcribe_test_" + std::to_string(getpid()));
+                   ct::PathFromUtf8("cohere_transcribe_ä_" +
+                                    std::to_string(std::random_device{}()));
   std::filesystem::create_directories(dir);
   const std::size_t header =
       std::string_view(
@@ -194,9 +215,10 @@ int main(int argc, char** argv) {
   Audio(argv[1]);
   Languages();
   Checkpoint();
-  if (__builtin_cpu_supports("avx512vnni") &&
-      __builtin_cpu_supports("avx512bf16"))
+  if (ct::HasSimd())
     Kernels();
+  else
+    std::puts("skip AVX-512 kernels: required CPU or OS features unavailable");
   if (argc > 2)
     Tokenizer(argv[2]);
   return failures != 0;

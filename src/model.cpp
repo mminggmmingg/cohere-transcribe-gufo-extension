@@ -1,7 +1,9 @@
 #include "model.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdlib>
 #include <iterator>
 
 #include "audio.hpp"
@@ -59,15 +61,22 @@ int Place(bool adopt, BfpGemm& gemm, int n, int k, const Weights& weights) {
   }
 }
 
-// x += scale * (y + bias), row by row.
-void Add(float* x, const float* y, const std::vector<float>& bias, int rows,
-         float scale) {
+// Add the projected residual while Gufo unpacks the BF16 tile. The unpack
+// workers own disjoint rectangles of x, so no intermediate tensor is needed.
+void ProjectResidual(BfpGemm& gemm, BfpGemm::Call call, float* x,
+                     std::span<const float> bias, float scale) {
   const std::size_t dim = bias.size();
-  host::ParallelFor(rows, 64, [&](std::size_t begin, std::size_t end) {
-    for (std::size_t r = begin; r < end; ++r)
-      for (std::size_t i = 0; i < dim; ++i)
-        x[r * dim + i] += scale * (y[r * dim + i] + bias[i]);
-  });
+  const BfpGemm::Epilogue add = [&](int row, int rows, int column, int width,
+                                    const std::uint16_t* tile) {
+    for (int r = 0; r < rows; ++r) {
+      float* dest = x + std::size_t(row + r) * dim + column;
+      const auto* values = tile + r * 2 * kSide;
+      for (int i = 0; i < width; ++i)
+        dest[i] += scale * (FromBf16(values[i]) + bias[column + i]);
+    }
+  };
+  call.epilogue = &add;
+  gemm.Run(call);
 }
 
 // 3 x 3 convolution with stride 2 and one pixel of zero padding over
@@ -280,12 +289,13 @@ void Encoder::Apply(BfpGemm& gemm, const FeedForward& ff, float* x, int rows) {
                          .rows = rows,
                          .y = nullptr,
                          .epilogue = &swiglu});
-  gemm.Run(BfpGemm::Call{.id = ff.down,
-                         .x = nullptr,
-                         .rows = rows,
-                         .y = product_.data(),
-                         .x16 = gated_.data()});
-  Add(x, product_.data(), ff.down_bias, rows, 0.5f);
+  ProjectResidual(gemm,
+                  {.id = ff.down,
+                   .x = nullptr,
+                   .rows = rows,
+                   .y = nullptr,
+                   .x16 = gated_.data()},
+                  x, ff.down_bias, 0.5f);
 }
 
 void Encoder::Attend(const Layer& layer, float* x, int rows) {
@@ -312,8 +322,10 @@ void Encoder::Attend(const Layer& layer, float* x, int rows) {
                               normed_.data() + h * kHeadDim, kDim);
     }
   });
-  layer.gemm->Run(layer.output, normed_.data(), rows, product_.data());
-  Add(x, product_.data(), layer.output_bias, rows, 1.f);
+  ProjectResidual(
+      *layer.gemm,
+      {.id = layer.output, .x = normed_.data(), .rows = rows, .y = nullptr}, x,
+      layer.output_bias, 1.f);
 }
 
 void Encoder::Convolve(const Layer& layer, float* x, int rows) {
@@ -347,8 +359,10 @@ void Encoder::Convolve(const Layer& layer, float* x, int rows) {
         _mm512_storeu_ps(normed_.data() + r * kDim + i, Gate(sum, sum));
       }
   });
-  layer.gemm->Run(layer.conv_out, normed_.data(), rows, product_.data());
-  Add(x, product_.data(), layer.conv_out_bias, rows, 1.f);
+  ProjectResidual(
+      *layer.gemm,
+      {.id = layer.conv_out, .x = normed_.data(), .rows = rows, .y = nullptr},
+      x, layer.conv_out_bias, 1.f);
 }
 
 std::vector<float> Encoder::Run(std::span<const float> mel,
@@ -396,9 +410,15 @@ Int8Matrix ToInt8(int outputs, int inputs,
   return out;
 }
 
-void Multiply(const Int8Matrix& matrix, const float* x, float* y) {
+}  // namespace
+
+void Decoder::Multiply(const Int8Matrix& matrix, const float* x, float* y) {
   Int8Matrix::Vector v;
   Int8Matrix::Quantize(x, matrix.inputs(), &v);
+  if (npu_) {
+    npu_->Multiply(matrix, v, y);
+    return;
+  }
   // Split only products large enough to repay waking a thread.
   const std::size_t grain = std::size_t(768 << 10) / matrix.inputs();
   host::ParallelFor(matrix.outputs(), grain,
@@ -407,6 +427,7 @@ void Multiply(const Int8Matrix& matrix, const float* x, float* y) {
                     });
 }
 
+namespace {
 // out += softmax(q . keys) values for one head over rows `stride` apart.
 void Attend(const float* q, const float* keys, const float* values,
             std::size_t stride, int rows, int dim, float* out) {
@@ -421,7 +442,9 @@ void Attend(const float* q, const float* keys, const float* values,
 
 }  // namespace
 
-Decoder::Decoder(const Weights& w, BfpGemm& gemm, bool adopt) : gemm_(gemm) {
+Decoder::Decoder(gufo::npu::Device& device, const Weights& w, BfpGemm& gemm,
+                 bool adopt)
+    : gemm_(gemm) {
   const std::string d = "transf_decoder._decoder.";
   constexpr int kHalf = kDim / 2;
   Bf16 cross;
@@ -464,29 +487,69 @@ Decoder::Decoder(const Weights& w, BfpGemm& gemm, bool adopt) : gemm_(gemm) {
   embedding_ =
       w.Bf16(d + "embedding.token_embedding.weight", {kVocabulary, kDim});
   head_ = ToInt8(kVocabulary, kDim, {embedding_});
+  const char* mode = std::getenv("GUFO_COHERE_INT8");
+  if (mode && std::string_view(mode) == "npu") {
+    npu_ = std::make_unique<DecoderNpu>(device);
+    for (auto& layer : layers_) {
+      for (auto* matrix : {&layer.qkv, &layer.self_output, &layer.cross_query,
+                           &layer.cross_output, &layer.gate_up, &layer.down})
+        npu_->Upload(*matrix);
+    }
+    npu_->Upload(head_);
+  } else if (mode && (std::string_view(mode) == "fused" ||
+                      std::string_view(mode) == "self")) {
+    fused_ = std::make_unique<FusedDecoder>(device, *this,
+                                            std::string_view(mode) == "self");
+  }
 }
 
-void Decoder::Step(std::int32_t token, std::int32_t position, float* x) {
+void Decoder::Step(std::int32_t token, std::int32_t position, float* x,
+                   float* logits) {
+  for (int i = 0; i < kDim; ++i)
+    x[i] = FromBf16(embedding_[std::size_t(token) * kDim + i]);
+  if (fused_ && fused_->AttentionEnabled()) {
+    fused_->Token(x, logits, position);
+    return;
+  }
   static_assert(kHeads == 2 * kKeyHeads);
   constexpr int kHalf = kDim / 2;
+  constexpr int kRotaryHalf = kHeadDim / 2;
+  static const auto frequencies = [] {
+    std::array<double, kRotaryHalf> values{};
+    for (int i = 0; i < kRotaryHalf; ++i)
+      values[i] = std::pow(double(kTheta), -double(2 * i) / kHeadDim);
+    return values;
+  }();
+  const std::size_t rotary_offset = std::size_t(position) * kHeadDim;
+  if (rotary_offset == rope_.size()) {
+    rope_.resize(rotary_offset + kHeadDim);
+    for (int i = 0; i < kRotaryHalf; ++i) {
+      const double angle = double(position) * frequencies[i];
+      rope_[rotary_offset + i] = float(std::cos(angle));
+      rope_[rotary_offset + kRotaryHalf + i] = float(std::sin(angle));
+    }
+  }
+  const float* rotary = rope_.data() + rotary_offset;
   float normed[kDim], mixed[kDim], y[2 * kInner], gated[kInner];
   const auto add = [&] {
     for (int i = 0; i < kDim; ++i)
       x[i] += y[i];
   };
-  for (int i = 0; i < kDim; ++i)
-    x[i] = FromBf16(embedding_[std::size_t(token) * kDim + i]);
+  if (fused_)
+    fused_->Begin(x, y);
   for (std::size_t l = 0; l < layers_.size(); ++l) {
     Layer& layer = layers_[l];
-    host::RmsNormRows(x, normed, 1, kDim, layer.self_norm.data(), kEpsilon);
-    Multiply(layer.qkv, normed, y);
+    if (!fused_) {
+      host::RmsNormRows(x, normed, 1, kDim, layer.self_norm.data(), kEpsilon);
+      Multiply(layer.qkv, normed, y);
+    }
     float *key = y + kDim, *value = key + kHalf;
     host::RmsNormRows(y, y, kHeads, kHeadDim, layer.query_norm.data(),
                       kEpsilon);
     host::RmsNormRows(key, key, kKeyHeads, kHeadDim, layer.key_norm.data(),
                       kEpsilon);
-    host::RopeNeox(y, 1, 0, kHeads + kKeyHeads, kHeadDim, kHeadDim, &position,
-                   kTheta);
+    host::RopeNeoxRow(y, kHeads + kKeyHeads, kHeadDim, kHeadDim, rotary,
+                      rotary + kRotaryHalf);
     layer.keys.insert(layer.keys.end(), key, value);
     layer.values.insert(layer.values.end(), value, value + kHalf);
     std::fill_n(mixed, kDim, 0.f);
@@ -495,18 +558,29 @@ void Decoder::Step(std::int32_t token, std::int32_t position, float* x) {
       Attend(y + h * kHeadDim, layer.keys.data() + at, layer.values.data() + at,
              kHalf, position + 1, kHeadDim, mixed + h * kHeadDim);
     }
-    Multiply(layer.self_output, mixed, y);
-    add();
+    if (fused_) {
+      fused_->AfterSelf(int(l), mixed, y);
+    } else {
+      Multiply(layer.self_output, mixed, y);
+      add();
 
-    host::RmsNormRows(x, normed, 1, kDim, layer.cross_norm.data(), kEpsilon);
-    Multiply(layer.cross_query, normed, y);
+      host::RmsNormRows(x, normed, 1, kDim, layer.cross_norm.data(), kEpsilon);
+      Multiply(layer.cross_query, normed, y);
+    }
     host::RmsNormRows(y, y, kHeads, kHeadDim, layer.cross_query_norm.data(),
                       kEpsilon);
     std::fill_n(mixed, kDim, 0.f);
-    const float* kv = cross_kv_.data() + l * std::size_t(rows_) * 2 * kDim;
-    for (int h = 0; h < kHeads * kHeadDim; h += kHeadDim)
-      Attend(y + h, kv + h, kv + kDim + h, 2 * kDim, rows_, kHeadDim,
-             mixed + h);
+    const std::size_t plane = std::size_t(rows_) * kHeadDim;
+    const float* kv = cross_kv_.data() + l * 2 * kHeads * plane;
+    for (int h = 0; h < kHeads; ++h) {
+      const float* keys = kv + 2 * h * plane;
+      Attend(y + h * kHeadDim, keys, keys + plane, kHeadDim, rows_, kHeadDim,
+             mixed + h * kHeadDim);
+    }
+    if (fused_) {
+      fused_->AfterCross(int(l), mixed, y, logits);
+      continue;
+    }
     Multiply(layer.cross_output, mixed, y);
     add();
 
@@ -525,20 +599,34 @@ std::vector<std::int32_t> Decoder::Run(
     const std::function<bool(std::span<const std::int32_t>)>& on_token) {
   rows_ = int(encoded.size() / Encoder::kDim);
   const std::size_t rows = std::size_t(rows_);
-  std::vector<float> bridged(rows * kDim), kv(rows * 2 * kDim * kLayers);
-  gemm_.Run(bridge_, encoded.data(), rows_, bridged.data());
-  gemm_.Run(cross_, bridged.data(), rows_, kv.data());
-  cross_kv_.resize(kv.size());
-  host::ParallelFor(kLayers, 1, [&](std::size_t begin, std::size_t end) {
-    for (std::size_t l = begin; l < end; ++l)
-      for (std::size_t r = 0; r < rows; ++r) {
-        const float* from = kv.data() + (r * kLayers + l) * 2 * kDim;
-        float* to = cross_kv_.data() + (l * rows + r) * 2 * kDim;
-        host::RmsNormRows(from, to, kHeads, kHeadDim,
-                          layers_[l].cross_key_norm.data(), kEpsilon);
-        std::copy_n(from + kDim, kDim, to + kDim);
-      }
-  });
+  bridged_.resize(rows * kDim);
+  gemm_.Run(bridge_, encoded.data(), rows_, bridged_.data());
+  cross_kv_.resize(rows * 2 * kDim * kLayers);
+  static_assert(kHeadDim == 2 * kSide);
+  // One output tile is one K or V head. Put its rows next to each other for
+  // the decoder's per-head scans and normalize K after the same BF16 rounding.
+  const BfpGemm::Epilogue unpack = [&](int row, int count, int column,
+                                       int width, const std::uint16_t* tile) {
+    const int layer = column / (2 * kDim);
+    const int offset = column % (2 * kDim);
+    const int head = (offset % kDim) / kHeadDim;
+    const bool value = offset >= kDim;
+    const std::size_t plane = std::size_t((layer * kHeads + head) * 2 + value);
+    for (int r = 0; r < count; ++r) {
+      float* out = cross_kv_.data() + (plane * rows + row + r) * kHeadDim;
+      host::Bf16ToFloat(tile + r * 2 * kSide, out, width);
+      if (!value)
+        host::RmsNormRows(out, out, 1, kHeadDim,
+                          layers_[layer].cross_key_norm.data(), kEpsilon);
+    }
+  };
+  gemm_.Run(BfpGemm::Call{.id = cross_,
+                          .x = bridged_.data(),
+                          .rows = rows_,
+                          .y = nullptr,
+                          .epilogue = &unpack});
+  if (fused_ && fused_->AttentionEnabled())
+    fused_->SetAudio(cross_kv_.data(), rows_);
   for (Layer& layer : layers_) {
     layer.keys.clear();
     layer.values.clear();
@@ -547,11 +635,14 @@ std::vector<std::int32_t> Decoder::Run(
   std::vector<float> logits(kVocabulary);
   float x[kDim];
   std::int32_t position = 0;
-  for (const std::int32_t token : prompt)
-    Step(token, position++, x);
+  for (std::size_t i = 0; i < prompt.size(); ++i)
+    Step(prompt[i], position++, x,
+         i + 1 == prompt.size() ? logits.data() : nullptr);
   while (ids.size() < most) {
-    host::RmsNormRows(x, x, 1, kDim, final_norm_.data(), kEpsilon);
-    Multiply(head_, x, logits.data());
+    if (!fused_) {
+      host::RmsNormRows(x, x, 1, kDim, final_norm_.data(), kEpsilon);
+      Multiply(head_, x, logits.data());
+    }
     const auto token =
         std::int32_t(std::ranges::max_element(logits) - logits.begin());
     if (token == kEndOfText)
@@ -559,7 +650,7 @@ std::vector<std::int32_t> Decoder::Run(
     ids.push_back(token);
     if ((on_token && !on_token(ids)) || ids.size() == most)
       break;
-    Step(token, position++, x);
+    Step(token, position++, x, logits.data());
   }
   return ids;
 }

@@ -1,0 +1,415 @@
+{
+  "schema": "gufo-benchmarks/2",
+  "model": {
+    "id": "cohere-transcribe-2",
+    "name": "Cohere Transcribe 2",
+    "category": "asr",
+    "summary": "Cohere Transcribe 2 on native Windows with BfpGemm on the XDNA2 NPU.",
+    "format": "2B BF16 safetensors, BFP16 NPU GEMM and INT8 CPU decoder",
+    "variants": {
+      "normal": {
+        "label": "In-memory weights"
+      },
+      "packed": {
+        "label": "Packed NPU weights"
+      }
+    },
+    "default_variant": "normal"
+  },
+  "hosts": {
+    "a6621644fd6bf1a29ad45a7e3058fd258199cbfc0da23e9eb69e134345b1ee37": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "Clang 24.0.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 20,
+      "gpuDriver": "AMD display driver",
+      "gpuName": "AMD Radeon(TM) 8060S Graphics",
+      "gpuPciId": "unavailable",
+      "kernelRelease": "10.0.26300",
+      "memoryTotalBytes": 68341796864,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo",
+      "osName": "Windows"
+    }
+  },
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    }
+  },
+  "runs": {
+    "normal": {
+      "engine": "gufo",
+      "version": "3b440f2445c2901626220821dc0f0ebb7b6a52c1",
+      "build": "windows-release-module",
+      "date": "2026-12-31",
+      "host": "a6621644fd6bf1a29ad45a7e3058fd258199cbfc0da23e9eb69e134345b1ee37",
+      "extension": {
+        "name": "cohere_transcribe",
+        "version": "0.2.0",
+        "revision": "84a914564b3fbc3eb81a1799d53cb88d449e29a5"
+      },
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8091",
+        "asr",
+        "--model",
+        "cohere-transcribe-2",
+        "--clean",
+        "--cpu-threads",
+        "2"
+      ],
+      "notes": [
+        "10 s of repeated synthetic German speech, 16 kHz PCM16 mono.",
+        "30 sequential JSON requests after 3 warm-ups. Separate SSE bursts."
+      ]
+    },
+    "packed": {
+      "engine": "gufo",
+      "version": "3b440f2445c2901626220821dc0f0ebb7b6a52c1",
+      "build": "windows-release-module",
+      "date": "2026-12-31",
+      "host": "a6621644fd6bf1a29ad45a7e3058fd258199cbfc0da23e9eb69e134345b1ee37",
+      "extension": {
+        "name": "cohere_transcribe",
+        "version": "0.2.0",
+        "revision": "84a914564b3fbc3eb81a1799d53cb88d449e29a5"
+      },
+      "command": [
+        "gufo.exe",
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8091",
+        "asr",
+        "--model",
+        "cohere-transcribe-2",
+        "--clean",
+        "--cpu-threads",
+        "2",
+        "--npu-weights",
+        "packed.bin"
+      ],
+      "notes": [
+        "Same clip and method as normal mode, existing packed file."
+      ]
+    }
+  },
+  "suites": [
+    {
+      "id": "single-request",
+      "title": "Single 10 s request",
+      "fixed": {
+        "concurrency": 1
+      },
+      "axes": [
+        "audio_s",
+        "model_variant"
+      ],
+      "metrics": [
+        "request_median_s",
+        "request_p95_s",
+        "rtf",
+        "realtime_speed_x",
+        "audio_encode_s",
+        "text_generation_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "normal",
+          "params": {
+            "audio_s": 10,
+            "model_variant": "normal"
+          },
+          "metrics": {
+            "request_median_s": {
+              "value": 0.46217760001309216,
+              "n": 30,
+              "sd": 0.05463705990343835
+            },
+            "request_p95_s": {
+              "value": 0.5626141999964602,
+              "n": 30
+            },
+            "rtf": {
+              "value": 0.04621776000130921,
+              "n": 30,
+              "sd": 0.005463705990343836
+            },
+            "realtime_speed_x": {
+              "value": 21.6367051609467,
+              "n": 30,
+              "sd": 1.9460777736637032
+            },
+            "audio_encode_s": {
+              "value": 0.24264535,
+              "n": 30,
+              "sd": 0.023071377267820978
+            },
+            "text_generation_s": {
+              "value": 0.2035401,
+              "n": 30,
+              "sd": 0.036725290596957685
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "packed",
+          "params": {
+            "audio_s": 10,
+            "model_variant": "packed"
+          },
+          "metrics": {
+            "request_median_s": {
+              "value": 0.445939350000117,
+              "n": 30,
+              "sd": 0.019112559894686233
+            },
+            "request_p95_s": {
+              "value": 0.4921341000008397,
+              "n": 30
+            },
+            "rtf": {
+              "value": 0.0445939350000117,
+              "n": 30,
+              "sd": 0.001911255989468623
+            },
+            "realtime_speed_x": {
+              "value": 22.424574326873902,
+              "n": 30,
+              "sd": 0.9152846600305111
+            },
+            "audio_encode_s": {
+              "value": 0.23530295,
+              "n": 30,
+              "sd": 0.007314957901485537
+            },
+            "text_generation_s": {
+              "value": 0.19653895,
+              "n": 30,
+              "sd": 0.008681060711701159
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "multi-request",
+      "title": "Concurrent 10 s streams",
+      "fixed": {
+        "audio_s": 10
+      },
+      "axes": [
+        "concurrency"
+      ],
+      "metrics": [
+        "request_median_s",
+        "first_text_s",
+        "request_realtime_speed_x",
+        "realtime_speed_x"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "normal",
+          "params": {
+            "concurrency": 1
+          },
+          "metrics": {
+            "request_median_s": {
+              "value": 0.4499443999957293,
+              "n": 3,
+              "sd": 0.014063209724051654
+            },
+            "first_text_s": {
+              "value": 0.2813907000236213,
+              "n": 3,
+              "sd": 0.005719171394553111
+            },
+            "request_realtime_speed_x": {
+              "value": 22.224968240731332,
+              "n": 3,
+              "sd": 0.6600425889709151
+            },
+            "realtime_speed_x": {
+              "value": 22.224968240731332,
+              "n": 3,
+              "sd": 0.6600425889709151
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "normal",
+          "params": {
+            "concurrency": 2
+          },
+          "metrics": {
+            "request_median_s": {
+              "value": 0.6636351999768522,
+              "n": 6,
+              "sd": 0.23581205306396
+            },
+            "first_text_s": {
+              "value": 0.48175734997494146,
+              "n": 6,
+              "sd": 0.24205499080058532
+            },
+            "request_realtime_speed_x": {
+              "value": 16.5390955177491,
+              "n": 6,
+              "sd": 5.965439343046439
+            },
+            "realtime_speed_x": {
+              "value": 22.787353657430266,
+              "n": 3,
+              "sd": 0.5077202500043356
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "normal",
+          "params": {
+            "concurrency": 4
+          },
+          "metrics": {
+            "request_median_s": {
+              "value": 1.0627944500010926,
+              "n": 12,
+              "sd": 0.5056750211804976
+            },
+            "first_text_s": {
+              "value": 0.8852134500048123,
+              "n": 12,
+              "sd": 0.5045109590809363
+            },
+            "request_realtime_speed_x": {
+              "value": 9.640901045273036,
+              "n": 12,
+              "sd": 7.343025241206411
+            },
+            "realtime_speed_x": {
+              "value": 23.278823447055306,
+              "n": 3,
+              "sd": 0.9746962670878336
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "normal",
+          "params": {
+            "concurrency": 8
+          },
+          "metrics": {
+            "request_median_s": {
+              "value": 2.0757136000029277,
+              "n": 24,
+              "sd": 1.0621156564698753
+            },
+            "first_text_s": {
+              "value": 1.8795974499953445,
+              "n": 24,
+              "sd": 1.0657220035307857
+            },
+            "request_realtime_speed_x": {
+              "value": 4.823411411484617,
+              "n": 24,
+              "sd": 6.262435691917144
+            },
+            "realtime_speed_x": {
+              "value": 22.51325608634688,
+              "n": 3,
+              "sd": 1.0353211106095135
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Ready after process start",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "normal",
+          "params": {
+            "model_variant": "normal"
+          },
+          "metrics": {
+            "load_ready_s": {
+              "value": 5.571073000028264,
+              "n": 1,
+              "sd": null
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "status": "measured",
+          "run": "packed",
+          "params": {
+            "model_variant": "packed"
+          },
+          "metrics": {
+            "load_ready_s": {
+              "value": 1.6255153000238352,
+              "n": 1,
+              "sd": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Device-global GPU memory",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "10 s clip"
+          },
+          "status": "todo",
+          "reason": "Only Windows working set and private commit were recorded."
+        }
+      ]
+    }
+  ]
+}

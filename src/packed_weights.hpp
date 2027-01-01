@@ -1,6 +1,5 @@
-// The NPU's packed weights in a file. Direct reads bring them from the SSD into
-// memory lent to the NPU, past the page cache and without CPU work, and the
-// encoder starts while they arrive. Between uses the memory can be given back.
+// The NPU's packed weights in a file. The encoder starts while the weights
+// arrive in NPU-visible memory. Between uses the memory can be given back.
 #pragma once
 
 #include <array>
@@ -49,11 +48,12 @@ public:
   [[nodiscard]] bool loaded() const { return memory_ != nullptr; }
 
 private:
+  class File;
   struct Piece {
     std::uint64_t arena, offset, bytes, position;  // position in the file
   };
 
-  void Read(int fd);
+  void Read(const File& file);
 
   std::filesystem::path file_;
   std::string key_;
