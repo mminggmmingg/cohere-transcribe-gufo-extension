@@ -21,9 +21,9 @@ public:
   Int8Matrix(int outputs, int inputs)
       : outputs_(outputs),
         inputs_(inputs),
-        weights_(std::size_t(outputs) * inputs),
-        scales_(weights_.size() / kBlock),
-        offsets_(weights_.size() / kBlock) {}
+        weights_(std::size_t((outputs + kRows - 1) / kRows) * kRows * inputs),
+        scales_(std::size_t(outputs) * (inputs / kBlock)),
+        offsets_(scales_.size()) {}
 
   [[nodiscard]] int outputs() const { return outputs_; }
   [[nodiscard]] int inputs() const { return inputs_; }
@@ -38,8 +38,11 @@ public:
   void Multiply(const Vector& x, float* y, int begin, int end) const;
 
 private:
+  static constexpr int kRows = 4;
   int outputs_{}, inputs_{};
+  // [row group][input block][row within the group][64 weights]
   std::vector<std::int8_t> weights_;
+  // [output row][input block]
   std::vector<float> scales_, offsets_;
 };
 

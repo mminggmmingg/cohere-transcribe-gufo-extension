@@ -113,7 +113,9 @@ private:
   std::vector<float> final_norm_;
   std::span<const std::uint16_t> embedding_;
   Int8Matrix head_;
-  std::vector<float> cross_kv_;  // [layer][row][keys kDim, values kDim]
+  std::vector<float> rope_;
+  std::vector<float> bridged_;
+  std::vector<float> cross_kv_;  // [layer][head][key or value][row][kHeadDim]
   int rows_{};
 };
 
